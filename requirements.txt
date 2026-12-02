@@ -9,3 +9,4 @@ platform-api-python-client==4.42.0
 click>=8.4.1
 typing-extensions>=4.5
 PyYAML>=6.0
+kubernetes>=29.0

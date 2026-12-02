@@ -120,21 +120,30 @@ Shell language can be: bash, zsh, fish
 
 Registering, updating and deleting clusters requires admin privileges
 (PERM_ADMIN_MANAGE_HARDWARE). Before registering, install the infra-plane operator in
-the cluster and create a ServiceAccount token with cluster-admin access:
+the cluster:
 
 ```bash
 helm install ccluster-ip oci://ghcr.io/nvidia/charts/ccluster-ip --version <version> \
   -n ccluster-ip-system --create-namespace
 ```
 
-**Register** a cluster. `--ca-cert` is the base64-encoded PEM CA certificate of the
-API server, as in a kubeconfig's `certificate-authority-data`. The bearer token is
-prompted for, with hidden input, when `--bearer-token` is omitted:
+**Register** a cluster. With `--context`, `register-cluster` creates the ServiceAccount
+`kube-system/ccluster-manager` on that kubeconfig context's cluster, binds it to `cluster-admin` and
+registers the cluster with its token. Running it again reuses the same token. `--server` overrides the
+kubeconfig's API server address, for when the control plane cannot reach it:
 
 ```bash
 ccluster register-cluster --name my-cluster --storage-class standard-rwo \
-  --server https://<api-server> --ca-cert <base64-ca-cert> \
-  --cloud-provider gcp --region us-east1
+  --context <kubeconfig-context> --cloud-provider gcp --region us-east1
+```
+
+To use credentials you already have, pass `--server` and `--ca-cert`, the base64-encoded PEM CA
+certificate of the API server (a kubeconfig's `certificate-authority-data`), instead of `--context`.
+The bearer token is then prompted for, with hidden input:
+
+```bash
+ccluster register-cluster --name my-cluster --storage-class standard-rwo \
+  --server https://<api-server> --ca-cert <base64-ca-cert>
 ```
 
 **List** the clusters you have access to, with their IDs:
