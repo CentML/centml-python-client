@@ -95,7 +95,7 @@ def test_waits_for_token_controller_to_fill_in_secret():
 
 
 def test_times_out_when_secret_never_gets_a_token():
-    with _patch_kube(lambda *args: _secret()), patch.object(kube, "TOKEN_TIMEOUT_SECONDS", 0):
+    with _patch_kube(lambda *args, **kwargs: _secret()), patch.object(kube, "TOKEN_TIMEOUT_SECONDS", 0):
         with pytest.raises(TimeoutError, match="kube-system/ccluster-manager-token"):
             kube.create_cluster_credential(context="my-ctx")
 
@@ -109,3 +109,24 @@ def test_other_api_errors_propagate():
 
     assert excinfo.value.status == 403
     core.create_namespaced_secret.assert_not_called()
+
+
+def test_every_request_has_a_timeout():
+    with _patch_kube([_secret(token="t", ca_cert=CA_CERT)]) as (_, core, rbac):
+        kube.create_cluster_credential(context="my-ctx")
+
+    for call in (
+        core.create_namespaced_service_account.call_args,
+        rbac.create_cluster_role_binding.call_args,
+        core.create_namespaced_secret.call_args,
+    ):
+        assert call.kwargs["_request_timeout"] == kube.REQUEST_TIMEOUT_SECONDS
+    assert 0 < core.read_namespaced_secret.call_args.kwargs["_request_timeout"] <= kube.REQUEST_TIMEOUT_SECONDS
+
+
+def test_secret_reads_are_bounded_by_the_time_left():
+    with _patch_kube([_secret(token="t", ca_cert=CA_CERT)]) as (_, core, _rbac):
+        with patch.object(kube, "TOKEN_TIMEOUT_SECONDS", 3.0):
+            kube.create_cluster_credential(context="my-ctx")
+
+    assert core.read_namespaced_secret.call_args.kwargs["_request_timeout"] <= 3.0

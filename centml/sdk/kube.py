@@ -21,6 +21,8 @@ CLUSTER_ROLE_NAME = "cluster-admin"
 # How long to wait for the token controller to fill in the token Secret.
 TOKEN_TIMEOUT_SECONDS = 30.0
 TOKEN_POLL_INTERVAL_SECONDS = 1.0
+# The most any one request to the API server may take, so that a stalled request cannot hang the call.
+REQUEST_TIMEOUT_SECONDS = 10.0
 
 
 def create_cluster_credential(context: Optional[str] = None, server: Optional[str] = None) -> ClusterCredential:
@@ -35,8 +37,9 @@ def create_cluster_credential(context: Optional[str] = None, server: Optional[st
     long-lived token Secret. Objects that already exist are kept, so a second call returns the same token.
 
     Raises ``kubernetes.config.ConfigException`` if the kubeconfig cannot be loaded,
-    ``kubernetes.client.ApiException`` if a request fails, and ``TimeoutError`` if the Secret is not
-    given a token in time.
+    ``kubernetes.client.ApiException`` if a request fails, ``urllib3.exceptions.HTTPError`` if the API
+    server cannot be reached or does not answer in time, and ``TimeoutError`` if the Secret is not given
+    a token in time.
     """
     # Imported here so that only this function pays the kubernetes client's import cost.
     from kubernetes import client, config  # pylint: disable=import-outside-toplevel
@@ -76,7 +79,11 @@ def create_cluster_credential(context: Optional[str] = None, server: Optional[st
 
         deadline = time.monotonic() + TOKEN_TIMEOUT_SECONDS
         while True:
-            data: Dict[str, Any] = core.read_namespaced_secret(TOKEN_SECRET_NAME, SERVICE_ACCOUNT_NAMESPACE).data or {}
+            # Bound each read by the time left, so the wait never runs much past the deadline. The floor
+            # of a second keeps the last read from being given no time at all.
+            timeout = min(REQUEST_TIMEOUT_SECONDS, max(deadline - time.monotonic(), 1.0))
+            secret = core.read_namespaced_secret(TOKEN_SECRET_NAME, SERVICE_ACCOUNT_NAMESPACE, _request_timeout=timeout)
+            data: Dict[str, Any] = secret.data or {}
             token, ca_cert = data.get("token"), data.get("ca.crt")
             if token and ca_cert:
                 # Secret data is base64-encoded. The API takes the CA as base64 PEM, so it is passed on
@@ -98,7 +105,7 @@ def _create_if_missing(create, *args):
     from kubernetes.client import ApiException  # pylint: disable=import-outside-toplevel
 
     try:
-        create(*args)
+        create(*args, _request_timeout=REQUEST_TIMEOUT_SECONDS)
     except ApiException as e:
         if e.status != 409:  # AlreadyExists
             raise

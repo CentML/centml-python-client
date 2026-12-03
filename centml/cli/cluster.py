@@ -1,6 +1,6 @@
 import sys
 from functools import wraps
-from typing import Dict
+from typing import Dict, Optional
 import click
 import yaml
 from tabulate import tabulate
@@ -333,21 +333,24 @@ def capacity(cluster_id):
         )
 
 
-def _create_cluster_credential(context, server):
+def _create_cluster_credential(context: Optional[str], server: Optional[str]) -> ClusterCredential:
     # Imported here so that only this command pays the kubernetes client's import cost.
     from kubernetes.client import ApiException as KubeApiException  # pylint: disable=import-outside-toplevel
     from kubernetes.config import ConfigException  # pylint: disable=import-outside-toplevel
+    from urllib3.exceptions import HTTPError  # pylint: disable=import-outside-toplevel
 
     click.echo(
         f"Creating ServiceAccount {kube.SERVICE_ACCOUNT_NAMESPACE}/{kube.SERVICE_ACCOUNT_NAME} "
         f"({kube.CLUSTER_ROLE_NAME}) on context {context}"
     )
     try:
-        return kube.create_cluster_credential(context, server)
+        return kube.create_cluster_credential(context=context, server=server)
     except ConfigException as e:
         raise click.ClickException(f"kubeconfig could not be loaded: {e}") from e
     except KubeApiException as e:
         raise click.ClickException(f"Kubernetes API request failed ({e.status}): {e.reason}") from e
+    except HTTPError as e:
+        raise click.ClickException(f"Kubernetes API server could not be reached: {e}") from e
     except TimeoutError as e:
         raise click.ClickException(str(e)) from e
 

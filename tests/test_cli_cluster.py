@@ -298,7 +298,7 @@ def test_register_with_context_creates_credential_on_cluster():
     assert "ServiceAccount kube-system/ccluster-manager" in result.output
     assert "Registered cluster 7" in result.output
     assert "sa-token" not in result.output
-    create.assert_called_once_with("my-ctx", "https://public.example.com")
+    create.assert_called_once_with(context="my-ctx", server="https://public.example.com")
     assert client.register_cluster.call_args.args[0].credential == credential
 
 
@@ -339,6 +339,21 @@ def test_register_reports_kubernetes_errors():
 
     assert result.exit_code == 1
     assert "Kubernetes API request failed (403): Forbidden" in result.output
+    client.register_cluster.assert_not_called()
+
+
+def test_register_reports_unreachable_api_server():
+    from urllib3.exceptions import MaxRetryError
+    from centml.cli.cluster import register_cluster
+
+    error = MaxRetryError(pool=None, url="/api/v1/namespaces/kube-system/serviceaccounts")
+    with _patch_cluster_client() as client, patch("centml.sdk.kube.create_cluster_credential", side_effect=error):
+        result = CliRunner().invoke(
+            register_cluster, ["--name", "c", "--storage-class", "standard", "--context", "my-ctx"]
+        )
+
+    assert result.exit_code == 1
+    assert "Kubernetes API server could not be reached" in result.output
     client.register_cluster.assert_not_called()
 
 
