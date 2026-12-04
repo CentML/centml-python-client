@@ -215,8 +215,9 @@ class CentMLClient:
         """
         return self._api.update_cluster_clusters_cluster_id_put(cluster_id, _build_update_cluster_request(request))
 
-    def delete_cluster(self, cluster_id: int):
-        return self._api.delete_cluster_clusters_cluster_id_delete(cluster_id)
+    def delete_cluster(self, cluster_id: int, *, request_timeout: Optional[float] = None):
+        """Request cluster deletion with an optional HTTP timeout in seconds."""
+        return self._api.delete_cluster_clusters_cluster_id_delete(cluster_id, _request_timeout=request_timeout)
 
     def update_cluster_metadata(self, cluster_id: int, request: UpdateClusterMetadataRequest):
         return self._api.update_cluster_metadata_clusters_cluster_id_metadata_put(cluster_id, request)
@@ -625,9 +626,12 @@ class DeploymentLogSession:
 
 
 @contextmanager
-def get_centml_client():
+def get_centml_client(*, transport_retries: bool = True):
+    """Create an authenticated SDK client with optional HTTP transport retries."""
     configuration = platform_api_python_client.Configuration(
-        host=settings.CENTML_PLATFORM_API_URL, access_token=auth.get_centml_token()
+        host=settings.CENTML_PLATFORM_API_URL,
+        access_token=auth.get_centml_token(),
+        retries=None if transport_retries else False,
     )
 
     with platform_api_python_client.ApiClient(configuration) as api_client:

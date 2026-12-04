@@ -1,5 +1,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -7,7 +9,14 @@ import pytest
 from click.testing import CliRunner
 
 from centml.cli.cluster import _get_ready_status, _get_service_status, _get_status_error_messages
-from centml.sdk import DeploymentStatus, DeploymentType, HardwareInstanceResponse, RolloutStatus, ServiceStatus
+from centml.sdk import (
+    ApiException,
+    DeploymentStatus,
+    DeploymentType,
+    HardwareInstanceResponse,
+    RolloutStatus,
+    ServiceStatus,
+)
 
 
 def test_service_status_uses_legacy_service_status_when_present():
@@ -472,7 +481,7 @@ def test_delete_cluster_deletes_after_confirmation():
 
     assert result.exit_code == 0, result.output
     assert "Deleted cluster 7" in result.output
-    client.delete_cluster.assert_called_once_with(7)
+    client.delete_cluster.assert_called_once_with(7, request_timeout=30)
 
 
 def test_delete_cluster_skips_prompt_with_yes():
@@ -482,7 +491,7 @@ def test_delete_cluster_skips_prompt_with_yes():
         result = CliRunner().invoke(delete_cluster, ["7", "--yes"])
 
     assert result.exit_code == 0, result.output
-    client.delete_cluster.assert_called_once_with(7)
+    client.delete_cluster.assert_called_once_with(7, request_timeout=30)
 
 
 def test_delete_cluster_does_nothing_when_declined():
@@ -493,3 +502,77 @@ def test_delete_cluster_does_nothing_when_declined():
 
     assert result.exit_code == 1
     client.delete_cluster.assert_not_called()
+
+
+_DELETE_PENDING_BODY = '{"detail":"Cluster resources are still being removed. Retry deleting the cluster shortly."}'
+
+
+@pytest.mark.parametrize(
+    "status,body,detail",
+    [
+        (409, '{"detail":"Delete existing deployments before deleting the cluster"}', "Delete existing deployments"),
+        (409, "Conflict from gateway", "Conflict from gateway"),
+        (409, _DELETE_PENDING_BODY, "Cluster resources are still being removed"),
+        (404, '{"detail":"Cluster does not exist"}', "Cluster does not exist"),
+    ],
+)
+def test_delete_cluster_exits_nonzero_on_api_errors(status, body, detail):
+    from centml.cli.cluster import delete_cluster
+
+    with _patch_cluster_client() as client:
+        client.delete_cluster.side_effect = ApiException(status=status, body=body)
+        result = CliRunner().invoke(delete_cluster, ["7", "--yes"])
+
+    assert result.exit_code == 1, result.output
+    assert detail in result.stderr
+    assert "Deleted cluster 7" not in result.output
+    client.delete_cluster.assert_called_once_with(7, request_timeout=30)
+
+
+def test_delete_cluster_exits_nonzero_when_request_times_out():
+    from urllib3.exceptions import ReadTimeoutError
+    from centml.cli.cluster import delete_cluster
+
+    with _patch_cluster_client() as client:
+        client.delete_cluster.side_effect = ReadTimeoutError(None, None, "Read timed out")
+        result = CliRunner().invoke(delete_cluster, ["7", "--yes"])
+
+    assert result.exit_code == 1, result.output
+    assert "Could not confirm deletion of cluster 7" in result.stderr
+    assert "Deleted cluster 7" not in result.output
+    client.delete_cluster.assert_called_once_with(7, request_timeout=30)
+
+
+@pytest.mark.parametrize("response_status, exit_code", [(200, 0), (409, 1), (503, 1)])
+def test_delete_cluster_sends_one_request_with_generated_transport(monkeypatch, response_status, exit_code):
+    from centml.cli.cluster import delete_cluster
+    from centml.sdk import api
+
+    requests = []
+
+    class DeleteEndpoint(BaseHTTPRequestHandler):
+        def do_DELETE(self):
+            requests.append(self.path)
+            code = response_status if len(requests) == 1 else 200
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            if code == 503:
+                self.send_header("Retry-After", "0")
+            self.end_headers()
+            body = {409: _DELETE_PENDING_BODY, 503: '{"detail":"Temporarily unavailable"}', 200: "null"}
+            self.wfile.write(body[code].encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), DeleteEndpoint) as server:
+        worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        worker.start()
+        try:
+            monkeypatch.setattr(api.settings, "CENTML_PLATFORM_API_URL", f"http://127.0.0.1:{server.server_port}")
+            monkeypatch.setattr(api.auth, "get_centml_token", lambda: "test-access-token")
+            result = CliRunner().invoke(delete_cluster, ["7", "--yes"])
+        finally:
+            server.shutdown()
+            worker.join()
+
+    assert result.exit_code == exit_code, result.output
+    assert requests == ["/clusters/7"]
+    assert ("Deleted cluster 7" in result.stdout) == (exit_code == 0)
