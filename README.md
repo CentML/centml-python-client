@@ -175,9 +175,7 @@ ccluster update-cluster <cluster-id> components.yaml
 ```
 
 **Delete** a cluster. For a cluster managed by ccluster, this also uninstalls the
-components installed through it. The command retries cleanup-in-progress responses within a
-10-minute window and exits nonzero if it cannot confirm deletion. Run it again after a cleanup
-timeout to continue. Pass `--yes` to skip the confirmation prompt.
+components installed through it. Pass `--yes` to skip the confirmation prompt:
 
 ```bash
 ccluster delete-cluster <cluster-id>

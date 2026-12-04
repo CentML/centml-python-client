@@ -1,7 +1,6 @@
 import json
 import sys
 from functools import wraps
-from time import monotonic, sleep
 from typing import Dict, Optional
 import click
 import yaml
@@ -19,12 +18,10 @@ from centml.sdk import (
     ClusterRegistrationRequest,
 )
 from centml.sdk import kube
-from centml.sdk.api import CentMLClient, get_centml_client
+from centml.sdk.api import get_centml_client
 
-_DELETE_IN_PROGRESS_DETAIL = "Cluster resources are still being removed. Retry deleting the cluster shortly."
-_DELETE_WAIT_SECONDS = 600
-_DELETE_POLL_SECONDS = 2
 _DELETE_REQUEST_TIMEOUT_SECONDS = 30.0
+
 
 # convert deployment type enum to a user friendly name
 depl_type_to_name_map = {
@@ -465,37 +462,13 @@ def _api_error_detail(error: ApiException) -> str:
     return str(body or error.reason or error)
 
 
-def _wait_for_cluster_deletion(cclient: CentMLClient, cluster_id: int) -> None:
-    deadline = monotonic() + _DELETE_WAIT_SECONDS
-    announced = False
-    while (remaining := deadline - monotonic()) > 0:
-        try:
-            cclient.delete_cluster(cluster_id, request_timeout=min(remaining, _DELETE_REQUEST_TIMEOUT_SECONDS))
-        except ApiException as error:
-            if error.status != 409 or _api_error_detail(error) != _DELETE_IN_PROGRESS_DETAIL:
-                raise
-        else:
-            return
-
-        if not announced:
-            click.echo(f"Waiting for cluster {cluster_id} to finish deleting...", err=True)
-            announced = True
-        remaining = deadline - monotonic()
-        if remaining > 0:
-            sleep(min(remaining, _DELETE_POLL_SECONDS))
-
-    raise click.ClickException(
-        f"Timed out waiting for cluster {cluster_id} to finish deleting. Run delete-cluster again to continue cleanup."
-    )
-
-
-@click.command(help="Delete a registered cluster and wait for cleanup to finish.")
+@click.command(help="Delete a registered cluster")
 @click.argument("cluster_id", type=int)
 @click.confirmation_option(prompt="Delete this cluster? Components installed through ccluster are uninstalled from it.")
 def delete_cluster(cluster_id):
     try:
         with get_centml_client(transport_retries=False) as cclient:
-            _wait_for_cluster_deletion(cclient, cluster_id)
+            cclient.delete_cluster(cluster_id, request_timeout=_DELETE_REQUEST_TIMEOUT_SECONDS)
     except ApiException as error:
         raise click.ClickException(_api_error_detail(error)) from error
     except HTTPError as error:
