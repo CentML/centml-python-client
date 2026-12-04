@@ -494,7 +494,7 @@ def _wait_for_cluster_deletion(cclient: CentMLClient, cluster_id: int) -> None:
 @click.confirmation_option(prompt="Delete this cluster? Components installed through ccluster are uninstalled from it.")
 def delete_cluster(cluster_id):
     try:
-        with get_centml_client() as cclient:
+        with get_centml_client(transport_retries=False) as cclient:
             _wait_for_cluster_deletion(cclient, cluster_id)
     except ApiException as error:
         raise click.ClickException(_api_error_detail(error)) from error

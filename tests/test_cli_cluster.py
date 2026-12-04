@@ -1,5 +1,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
@@ -589,3 +591,40 @@ def test_delete_cluster_exits_nonzero_when_request_times_out(delete_clock):
     assert "Deleted cluster 7" not in result.output
     assert delete_clock.sleeps == []
     client.delete_cluster.assert_called_once_with(7, request_timeout=30)
+
+
+@pytest.mark.parametrize("status, expected_requests, exit_code", [(409, 2, 0), (503, 1, 1)])
+def test_delete_cluster_uses_only_cli_retries_with_generated_transport(
+    delete_clock, monkeypatch, status, expected_requests, exit_code
+):
+    from centml.cli.cluster import delete_cluster
+    from centml.sdk import api
+
+    requests = []
+
+    class DeleteEndpoint(BaseHTTPRequestHandler):
+        def do_DELETE(self):
+            requests.append(self.path)
+            code = status if len(requests) == 1 else 200
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            if code == 503:
+                self.send_header("Retry-After", "0")
+            self.end_headers()
+            body = {409: _DELETE_PENDING_BODY, 503: '{"detail":"Temporarily unavailable"}', 200: "null"}
+            self.wfile.write(body[code].encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), DeleteEndpoint) as server:
+        worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        worker.start()
+        try:
+            monkeypatch.setattr(api.settings, "CENTML_PLATFORM_API_URL", f"http://127.0.0.1:{server.server_port}")
+            monkeypatch.setattr(api.auth, "get_centml_token", lambda: "test-access-token")
+            result = CliRunner().invoke(delete_cluster, ["7", "--yes"])
+        finally:
+            server.shutdown()
+            worker.join()
+
+    assert result.exit_code == exit_code, result.output
+    assert requests == ["/clusters/7"] * expected_requests
+    assert delete_clock.sleeps == ([2] if status == 409 else [])

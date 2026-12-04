@@ -626,9 +626,12 @@ class DeploymentLogSession:
 
 
 @contextmanager
-def get_centml_client():
+def get_centml_client(*, transport_retries: bool = True):
+    """Create an authenticated SDK client with optional HTTP transport retries."""
     configuration = platform_api_python_client.Configuration(
-        host=settings.CENTML_PLATFORM_API_URL, access_token=auth.get_centml_token()
+        host=settings.CENTML_PLATFORM_API_URL,
+        access_token=auth.get_centml_token(),
+        retries=None if transport_retries else False,
     )
 
     with platform_api_python_client.ApiClient(configuration) as api_client:

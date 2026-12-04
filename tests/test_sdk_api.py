@@ -173,7 +173,9 @@ def test_get_centml_client_uses_authenticated_generated_client():
             assert client.get_clusters() is expected_clusters
 
     get_token.assert_called_once_with()
-    configuration_cls.assert_called_once_with(host=settings.CENTML_PLATFORM_API_URL, access_token="test-access-token")
+    configuration_cls.assert_called_once_with(
+        host=settings.CENTML_PLATFORM_API_URL, access_token="test-access-token", retries=None
+    )
     api_client_cls.assert_called_once_with(configuration)
     external_api_cls.assert_called_once_with(generated_api_client)
 
