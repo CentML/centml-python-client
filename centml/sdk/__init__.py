@@ -1,2 +1,2 @@
 from platform_api_python_client import *
-from . import api, auth
+from . import api, auth, kube

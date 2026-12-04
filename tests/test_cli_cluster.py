@@ -269,6 +269,94 @@ def test_register_sends_registration_request_and_prints_cluster_id():
     assert request.credential.bearer_token == "secret-token"
 
 
+def test_register_with_context_creates_credential_on_cluster():
+    from centml.cli.cluster import register_cluster
+    from centml.sdk import ClusterCredential
+
+    credential = ClusterCredential(server="https://public.example.com", bearer_token="sa-token", ca_cert="Y2E=")
+    with (
+        _patch_cluster_client() as client,
+        patch("centml.sdk.kube.create_cluster_credential", return_value=credential) as create,
+    ):
+        client.register_cluster.return_value = SimpleNamespace(id=7)
+
+        result = CliRunner().invoke(
+            register_cluster,
+            [
+                "--name",
+                "my-cluster",
+                "--storage-class",
+                "standard",
+                "--context",
+                "my-ctx",
+                "--server",
+                "https://public.example.com",
+            ],
+        )
+
+    assert result.exit_code == 0, result.output
+    assert "ServiceAccount kube-system/ccluster-manager" in result.output
+    assert "Registered cluster 7" in result.output
+    assert "sa-token" not in result.output
+    create.assert_called_once_with(context="my-ctx", server="https://public.example.com")
+    assert client.register_cluster.call_args.args[0].credential == credential
+
+
+@pytest.mark.parametrize(
+    "args, error",
+    [
+        (["--context", "my-ctx", "--ca-cert", "Y2E="], "--context and --ca-cert cannot be used together"),
+        (["--ca-cert", "Y2E="], "--server and --ca-cert are both required"),
+        (["--server", "https://k8s.example.com"], "--server and --ca-cert are both required"),
+        ([], "--server and --ca-cert are both required"),
+    ],
+)
+def test_register_rejects_invalid_credential_options(args, error):
+    from centml.cli.cluster import register_cluster
+
+    with _patch_cluster_client() as client, patch("centml.sdk.kube.create_cluster_credential") as create:
+        result = CliRunner().invoke(register_cluster, ["--name", "c", "--storage-class", "standard", *args])
+
+    assert result.exit_code == 2
+    assert error in result.output
+    create.assert_not_called()
+    client.register_cluster.assert_not_called()
+
+
+def test_register_reports_kubernetes_errors():
+    from kubernetes.client import ApiException as KubeApiException
+    from centml.cli.cluster import register_cluster
+
+    with (
+        _patch_cluster_client() as client,
+        patch(
+            "centml.sdk.kube.create_cluster_credential", side_effect=KubeApiException(status=403, reason="Forbidden")
+        ),
+    ):
+        result = CliRunner().invoke(
+            register_cluster, ["--name", "c", "--storage-class", "standard", "--context", "my-ctx"]
+        )
+
+    assert result.exit_code == 1
+    assert "Kubernetes API request failed (403): Forbidden" in result.output
+    client.register_cluster.assert_not_called()
+
+
+def test_register_reports_unreachable_api_server():
+    from urllib3.exceptions import MaxRetryError
+    from centml.cli.cluster import register_cluster
+
+    error = MaxRetryError(pool=None, url="/api/v1/namespaces/kube-system/serviceaccounts")
+    with _patch_cluster_client() as client, patch("centml.sdk.kube.create_cluster_credential", side_effect=error):
+        result = CliRunner().invoke(
+            register_cluster, ["--name", "c", "--storage-class", "standard", "--context", "my-ctx"]
+        )
+
+    assert result.exit_code == 1
+    assert "Kubernetes API server could not be reached" in result.output
+    client.register_cluster.assert_not_called()
+
+
 @contextmanager
 def _patch_platform_api():
     """Patch the generated API under a real CentMLClient, so the SDK's validation runs."""

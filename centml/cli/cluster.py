@@ -1,6 +1,6 @@
 import sys
 from functools import wraps
-from typing import Dict
+from typing import Dict, Optional
 import click
 import yaml
 from tabulate import tabulate
@@ -15,6 +15,7 @@ from centml.sdk import (
     ClusterCredential,
     ClusterRegistrationRequest,
 )
+from centml.sdk import kube
 from centml.sdk.api import get_centml_client
 
 # convert deployment type enum to a user friendly name
@@ -332,21 +333,50 @@ def capacity(cluster_id):
         )
 
 
-@click.command(help="Register your own Kubernetes cluster")
+def _create_cluster_credential(context: Optional[str], server: Optional[str]) -> ClusterCredential:
+    # Imported here so that only this command pays the kubernetes client's import cost.
+    from kubernetes.client import ApiException as KubeApiException  # pylint: disable=import-outside-toplevel
+    from kubernetes.config import ConfigException  # pylint: disable=import-outside-toplevel
+    from urllib3.exceptions import HTTPError  # pylint: disable=import-outside-toplevel
+
+    click.echo(
+        f"Creating ServiceAccount {kube.SERVICE_ACCOUNT_NAMESPACE}/{kube.SERVICE_ACCOUNT_NAME} "
+        f"({kube.CLUSTER_ROLE_NAME}) on context {context}"
+    )
+    try:
+        return kube.create_cluster_credential(context=context, server=server)
+    except ConfigException as e:
+        raise click.ClickException(f"kubeconfig could not be loaded: {e}") from e
+    except KubeApiException as e:
+        raise click.ClickException(f"Kubernetes API request failed ({e.status}): {e.reason}") from e
+    except HTTPError as e:
+        raise click.ClickException(f"Kubernetes API server could not be reached: {e}") from e
+    except TimeoutError as e:
+        raise click.ClickException(str(e)) from e
+
+
+@click.command(help="""Register your own Kubernetes cluster.
+
+Pass --context to have the credentials created for you. On the cluster of that kubeconfig context,
+this creates the ServiceAccount kube-system/ccluster-manager, binds it to cluster-admin and reads its
+long-lived token. Running it again reuses the same token.
+
+Pass --server and --ca-cert to register with credentials you already have. The bearer token is then
+prompted for, and nothing is created on the cluster.""")
 @click.option("--name", "display_name", required=True, help="Display name for the cluster")
 @click.option("--storage-class", required=True, help="Storage class to use for deployments on the cluster")
-@click.option("--server", required=True, help="URL of the cluster's Kubernetes API server")
+@click.option("--context", default=None, help="Kubeconfig context of the cluster to register")
 @click.option(
-    "--ca-cert",
-    required=True,
-    help="Base64-encoded PEM CA certificate of the API server (a kubeconfig's certificate-authority-data)",
+    "--server",
+    default=None,
+    help="URL of the cluster's Kubernetes API server. Required without --context; with --context, "
+    "overrides the kubeconfig's server, e.g. when the control plane cannot reach it",
 )
 @click.option(
-    "--bearer-token",
-    required=True,
-    prompt=True,
-    hide_input=True,
-    help="Bearer token for the API server; prompted for when omitted",
+    "--ca-cert",
+    default=None,
+    help="Base64-encoded PEM CA certificate of the API server (a kubeconfig's certificate-authority-data). "
+    "Required without --context",
 )
 @click.option("--region", default=None, help="Region the cluster runs in")
 @click.option(
@@ -357,13 +387,23 @@ def capacity(cluster_id):
 )
 @handle_exception
 # pylint: disable=R0917
-def register_cluster(display_name, storage_class, server, ca_cert, bearer_token, region, cloud_provider):
+def register_cluster(display_name, storage_class, context, server, ca_cert, region, cloud_provider):
+    if context and ca_cert:
+        raise click.UsageError("--context and --ca-cert cannot be used together")
+    if context:
+        credential = _create_cluster_credential(context, server)
+    else:
+        if not (server and ca_cert):
+            raise click.UsageError("--server and --ca-cert are both required when --context is not given")
+        bearer_token = click.prompt("Bearer token", hide_input=True)
+        credential = ClusterCredential(server=server, bearer_token=bearer_token, ca_cert=ca_cert)
+
     request = ClusterRegistrationRequest(
         display_name=display_name,
         storage_class=storage_class,
         region=region,
         cloud_provider=CloudProvider(cloud_provider.lower()) if cloud_provider else None,
-        credential=ClusterCredential(server=server, bearer_token=bearer_token, ca_cert=ca_cert),
+        credential=credential,
     )
     with get_centml_client() as cclient:
         response = cclient.register_cluster(request)
