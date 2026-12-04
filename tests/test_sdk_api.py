@@ -255,7 +255,16 @@ def test_delete_cluster_delegates_to_platform_client():
 
     client.delete_cluster(42)
 
-    api.delete_cluster_clusters_cluster_id_delete.assert_called_once_with(42)
+    api.delete_cluster_clusters_cluster_id_delete.assert_called_once_with(42, _request_timeout=None)
+
+
+def test_delete_cluster_passes_through_http_timeout():
+    api = MagicMock()
+    client = CentMLClient(api)
+
+    client.delete_cluster(42, request_timeout=3.0)
+
+    api.delete_cluster_clusters_cluster_id_delete.assert_called_once_with(42, _request_timeout=3.0)
 
 
 def test_get_hardware_instances_returns_results():
