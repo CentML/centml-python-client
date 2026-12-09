@@ -47,7 +47,7 @@ cli.add_command(login)
 cli.add_command(logout)
 
 
-@click.group(help="CentML cluster CLI tool")
+@click.group(help="Manage CCluster deployments and clusters")
 def ccluster():
     pass
 
